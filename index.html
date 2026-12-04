@@ -338,5 +338,358 @@ if("serviceWorker" in navigator){
 window.addEventListener("load",()=>navigator.serviceWorker.register("./service-worker.js").catch(err=>console.warn("Offline setup unavailable:",err)));
 }
 </script>
+
+<style>
+#appTabs{display:flex;gap:8px;margin:12px 0}
+#appTabs button.active{background:#1a73e8;color:white}
+#budgetScreen{max-width:1000px;margin:auto;padding:12px}
+#budgetScreen h2{margin:8px 0}
+.budgetControls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+.budgetTotals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}
+.budgetTotals div{background:white;border:1px solid #ddd;border-radius:10px;padding:10px;font-size:13px}
+.budgetTotals strong{display:block;font-size:18px;margin-top:7px}
+.budgetScroll{overflow-x:auto;background:white;border:1px solid #ddd;border-radius:10px}
+.budgetTable{border-collapse:collapse;min-width:1050px;width:100%}
+.budgetTable th,.budgetTable td{padding:9px 6px;text-align:center;border-bottom:1px solid #ddd;font-size:13px}
+.budgetTable th:first-child,.budgetTable td:first-child{position:sticky;left:0;background:white;text-align:left;min-width:170px}
+.budgetTable input[type=checkbox]{width:20px;height:20px;accent-color:#188038}
+.budgetTable input[type=number]{width:85px;padding:5px;font-size:13px}
+.budgetTable button{padding:5px;margin:3px;font-size:11px}
+.budgetForm{background:white;padding:15px;border:1px solid #ddd;border-radius:12px;max-width:450px;margin:12px 0}
+.budgetForm input,.budgetForm select{width:100%;padding:10px;margin-top:5px}
+.budgetPaid{background:#e6f4ea}
+#budgetMessage{white-space:pre-wrap;color:#555}
+</style>
+
+<div id="appTabs" style="max-width:1000px;margin:12px auto;padding:0 12px">
+<button id="showCalendar" class="active" type="button">📅 Calendar</button>
+<button id="showBudget" type="button">💵 Budget &amp; Bills</button>
+</div>
+
+<section id="budgetScreen" class="hidden">
+<h2>Budget &amp; Bills</h2>
+<p class="muted">Your shared household bill checklist. Add only the bills you need.</p>
+
+<div class="budgetControls">
+<button id="budgetPrevious" type="button">❮</button>
+<strong id="budgetYear"></strong>
+<button id="budgetFollowing" type="button">❯</button>
+<label>Month for totals
+<select id="budgetMonth"></select>
+</label>
+</div>
+
+<div class="budgetTotals">
+<div>Total Due<strong id="budgetDue">$0.00</strong></div>
+<div>Paid<strong id="budgetPaid">$0.00</strong></div>
+<div>Remaining<strong id="budgetRemaining">$0.00</strong></div>
+</div>
+
+<p id="budgetMessage" class="muted"></p>
+<button id="budgetAdd" class="primary" type="button">+ Add Bill</button>
+
+<form id="budgetForm" class="budgetForm hidden">
+<h3 id="budgetFormTitle">Add Bill</h3>
+<label>Bill name
+<input id="budgetName" required maxlength="100" placeholder="Electricity">
+</label>
+<label>Amount type
+<select id="budgetType">
+<option value="fixed">Fixed — same every month</option>
+<option value="flexible">Flexible — changes monthly</option>
+</select>
+</label>
+<label>Default monthly amount ($)
+<input id="budgetAmount" type="number" min="0" max="99999999" step="0.01" required value="0">
+</label>
+<div class="actions">
+<button class="primary" type="submit">Save Bill</button>
+<button id="budgetCancel" type="button">Cancel</button>
+</div>
+</form>
+
+<p id="budgetEmpty" class="muted">No bills added yet. Tap + Add Bill to start.</p>
+
+<div id="budgetTableWrap" class="budgetScroll hidden">
+<table class="budgetTable">
+<thead id="budgetHead"></thead>
+<tbody id="budgetRows"></tbody>
+</table>
+</div>
+<p class="muted">Scroll sideways to see all twelve months. Archive a bill to hide it from future years while keeping previous payment records.</p>
+</section>
+
+<script type="module">
+import {getApp} from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js";
+import {getAuth,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
+import {getFirestore,collection,doc,getDoc,onSnapshot,addDoc,updateDoc,deleteDoc,serverTimestamp} from "https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js";
+
+const app=getApp();
+const auth=getAuth(app);
+const db=getFirestore(app);
+const el=id=>document.getElementById(id);
+const months=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+let budgetUser=null;
+let budgetFamily=null;
+let budgetBills=[];
+let budgetYear=new Date().getFullYear();
+let budgetMonth=new Date().getMonth();
+let budgetEditing=null;
+let budgetListener=null;
+let authGeneration=0;
+
+const cash=n=>(n/100).toLocaleString("en-US",{style:"currency",currency:"USD"});
+const toCents=n=>Math.round(Number(n)*100);
+const monthId=(y,m)=>`${y}-${String(m+1).padStart(2,"0")}`;
+const billRef=b=>doc(db,"families",budgetFamily,"bills",b.id);
+const message=t=>el("budgetMessage").textContent=t;
+
+months.forEach((name,i)=>{
+ const option=document.createElement("option");
+ option.value=i;
+ option.textContent=name;
+ el("budgetMonth").append(option);
+});
+
+el("budgetMonth").value=budgetMonth;
+
+function showScreen(budget){
+ const main=document.querySelector("main");
+ main.classList.toggle("hidden",budget);
+ el("budgetScreen").classList.toggle("hidden",!budget);
+ el("showCalendar").classList.toggle("active",!budget);
+ el("showBudget").classList.toggle("active",budget);
+ if(budget)renderBudget();
+}
+
+el("showCalendar").onclick=()=>showScreen(false);
+el("showBudget").onclick=()=>showScreen(true);
+
+el("budgetPrevious").onclick=()=>{
+ budgetYear--;
+ renderBudget();
+};
+
+el("budgetFollowing").onclick=()=>{
+ budgetYear++;
+ renderBudget();
+};
+
+el("budgetMonth").onchange=()=>{
+ budgetMonth=Number(el("budgetMonth").value);
+ renderBudget();
+};
+
+function active(b){
+ return (b.startYear||0)<=budgetYear &&
+ (!b.archivedFromYear||b.archivedFromYear>budgetYear);
+}
+
+function amountFor(b,m){
+ const value=b.months?.[monthId(budgetYear,m)]?.amountCents;
+ if(b.type==="flexible"&&Number.isInteger(value))return value;
+ return b.amountCents||0;
+}
+
+function renderBudget(){
+ el("budgetYear").textContent=budgetYear;
+ el("budgetMonth").value=budgetMonth;
+ const visible=budgetBills.filter(active);
+ let due=0,paid=0;
+
+ for(const b of visible){
+  const amount=amountFor(b,budgetMonth);
+  due+=amount;
+  if(b.months?.[monthId(budgetYear,budgetMonth)]?.paid)paid+=amount;
+ }
+
+ el("budgetDue").textContent=cash(due);
+ el("budgetPaid").textContent=cash(paid);
+ el("budgetRemaining").textContent=cash(due-paid);
+ el("budgetEmpty").classList.toggle("hidden",visible.length>0);
+ el("budgetTableWrap").classList.toggle("hidden",visible.length===0);
+ el("budgetAdd").disabled=!budgetUser||!budgetFamily;
+
+ const head=document.createElement("tr");
+ const title=document.createElement("th");
+ title.textContent="Bill";
+ head.append(title);
+
+ months.forEach(m=>{
+  const th=document.createElement("th");
+  th.textContent=m;
+  head.append(th);
+ });
+ el("budgetHead").replaceChildren(head);
+ el("budgetRows").replaceChildren();
+
+ for(const b of visible){
+  const row=document.createElement("tr");
+  const nameCell=document.createElement("td");
+  const label=document.createElement("strong");
+  label.textContent=b.name;
+  nameCell.append(label,document.createElement("div"));
+
+  const type=document.createElement("small");
+  type.textContent=(b.type==="fixed"?"Fixed":"Flexible")+" · "+cash(b.amountCents);
+  nameCell.append(type,document.createElement("div"));
+
+  function action(label,fn){
+   const button=document.createElement("button");
+   button.type="button";
+   button.textContent=label;
+   button.onclick=fn;
+   nameCell.append(button);
+  }
+
+  action("Edit",()=>openBill(b));
+
+  action("Archive",async()=>{
+   if(!confirm("Archive this bill from "+budgetYear+" onward?"))return;
+   try{
+    await updateDoc(billRef(b),{archivedFromYear:budgetYear});
+    message("Bill archived.");
+   }catch(e){message("Archive failed: "+e.message)}
+  });
+
+  action("Delete",async()=>{
+   if(!confirm("Permanently delete this bill and all its history?"))return;
+   try{
+    await deleteDoc(billRef(b));
+    message("Bill deleted.");
+   }catch(e){message("Delete failed: "+e.message)}
+  });
+
+  row.append(nameCell);
+
+  for(let m=0;m<12;m++){
+   const key=monthId(budgetYear,m);
+   const record=b.months?.[key]||{};
+   const cell=document.createElement("td");
+   const check=document.createElement("input");
+   check.type="checkbox";
+   check.checked=!!record.paid;
+   check.setAttribute("aria-label",b.name+" "+months[m]+" paid");
+   if(check.checked)cell.classList.add("budgetPaid");
+
+   check.onchange=async()=>{
+    check.disabled=true;
+    try{
+     await updateDoc(billRef(b),{
+      ["months."+key+".paid"]:check.checked,
+      ["months."+key+".paidAt"]:check.checked?new Date().toISOString():null
+     });
+    }catch(e){
+     check.checked=!check.checked;
+     message("Payment update failed: "+e.message);
+    }finally{check.disabled=false}
+   };
+
+   cell.append(check);
+
+   if(b.type==="flexible"){
+    const amount=document.createElement("input");
+    amount.type="number";
+    amount.min="0";
+    amount.max="99999999";
+    amount.step="0.01";
+    amount.value=(amountFor(b,m)/100).toFixed(2);
+    amount.setAttribute("aria-label",b.name+" "+months[m]+" amount");
+    amount.onchange=async()=>{
+     const n=toCents(amount.value);
+     if(!Number.isSafeInteger(n)||n<0){
+      message("Enter a valid amount.");
+      return;
+     }
+     amount.disabled=true;
+     try{
+      await updateDoc(billRef(b),{["months."+key+".amountCents"]:n});
+     }catch(e){message("Amount update failed: "+e.message)}
+     finally{amount.disabled=false}
+    };
+    cell.append(amount);
+   }else{
+    const display=document.createElement("div");
+    display.textContent=cash(b.amountCents);
+    cell.append(display);
+   }
+   row.append(cell);
+  }
+  el("budgetRows").append(row);
+ }
+}
+
+function openBill(b){
+ if(!budgetUser||!budgetFamily){
+  message("Sign in and create a family group first.");
+  return;
+ }
+ budgetEditing=b||null;
+ el("budgetForm").classList.remove("hidden");
+ el("budgetFormTitle").textContent=b?"Edit Bill":"Add Bill";
+ el("budgetName").value=b?.name||"";
+ el("budgetType").value=b?.type||"fixed";
+ el("budgetAmount").value=((b?.amountCents||0)/100).toFixed(2);
+}
+
+el("budgetAdd").onclick=()=>openBill(null);
+el("budgetCancel").onclick=()=>el("budgetForm").classList.add("hidden");
+
+el("budgetForm").onsubmit=async event=>{
+ event.preventDefault();
+ if(!budgetUser||!budgetFamily)return;
+ const name=el("budgetName").value.trim();
+ const type=el("budgetType").value;
+ const amountCents=toCents(el("budgetAmount").value);
+ if(!name||!["fixed","flexible"].includes(type)||
+ !Number.isSafeInteger(amountCents)||amountCents<0){
+  message("Enter a valid bill name and amount.");
+  return;
+ }
+ const save=el("budgetForm").querySelector("button[type=submit]");
+ save.disabled=true;
+ try{
+  if(budgetEditing){
+   await updateDoc(billRef(budgetEditing),{name,type,amountCents});
+  }else{
+   await addDoc(collection(db,"families",budgetFamily,"bills"),{
+    name,type,amountCents,startYear:budgetYear,
+    months:{},createdBy:budgetUser.uid,createdAt:serverTimestamp()
+   });
+  }
+  el("budgetForm").classList.add("hidden");
+  message("Bill saved.");
+ }catch(e){message("Save failed: "+e.message)}
+ finally{save.disabled=false}
+};
+
+onAuthStateChanged(auth,async user=>{
+ const generation=++authGeneration;
+ if(budgetListener){budgetListener();budgetListener=null}
+ budgetUser=user;
+ budgetFamily=null;
+ budgetBills=[];
+ renderBudget();
+ if(!user){message("Sign in to use the shared budget.");return}
+ try{
+  const profile=await getDoc(doc(db,"users",user.uid,"profile","settings"));
+  if(generation!==authGeneration)return;
+  const id=profile.data()?.familyId;
+  if(!id){message("Create a family group to use shared bills.");return}
+  const membership=await getDoc(doc(db,"families",id,"members",user.uid));
+  if(generation!==authGeneration)return;
+  if(!membership.exists()){message("Family membership not found.");return}
+  budgetFamily=id;
+  message("Loading shared bills...");
+  budgetListener=onSnapshot(collection(db,"families",id,"bills"),snapshot=>{
+   budgetBills=snapshot.docs.map(d=>({id:d.id,...d.data()}));
+   budgetBills.sort((a,b)=>a.name.localeCompare(b.name));
+   message("Shared household budget");
+   renderBudget();
+  },error=>message("Budget access error: "+error.message));
+ }catch(e){if(generation===authGeneration)message("Budget setup error: "+e.message)}
+});
+</script>
 </body>
 </html>
