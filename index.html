@@ -33,8 +33,8 @@
 #familyTopBar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;align-items:start}#familyTopBar>*{min-width:0}#familyTopBar #menuToggle,#familyTopBar details>summary{font-size:clamp(10px,2.7vw,15px);font-weight:bold;text-align:center;padding:10px 3px;cursor:pointer}#familyTopBar #menuToggle{width:100%;justify-content:center}#familyTopBar details{margin:0;padding:0;border:0;background:transparent}#familyTopBar details[open]{grid-column:span 3;background:white;border:1px solid #ddd;border-radius:10px;padding:10px}#familyTopBar details[open]>summary{margin-bottom:10px}.schedule-picker{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:10px 0}.schedule-picker button{padding:7px 0;font-size:11px;min-width:0}.schedule-picker button.chosen{background:#8e44ad;color:white}.schedule-actions{display:flex;gap:8px;flex-wrap:wrap}@media(max-width:500px){.budget-grid{grid-template-columns:1fr}.bill-months{gap:4px}.paid-circle{width:30px;height:30px}}
 </style><link rel="manifest" href="./manifest.webmanifest"><meta name="theme-color" content="#1a73e8"><link rel="apple-touch-icon" href="./icon-192.png"></head><body><header><button id="menuToggle" type="button" aria-expanded="false" aria-controls="accountMenu" aria-label="Open Family Calendar menu">📅 <strong>Family Calendar</strong> ▾</button><div id="accountMenu" class="hidden" role="region" aria-label="Account and family settings"><h2>My Account &amp; Family</h2><div class="actions"><button id="login">Sign in with Google</button><span id="identity">Not signed in</span></div><div id="familyControls" class="hidden"><p id="familyLabel"></p><label id="familyNameLabel">New family name<input id="familyName" maxlength="80" placeholder="Our family"></label><button id="createFamily" class="primary">Create family group</button><p class="muted">For now, adding family members requires the Firebase administrator. Never share a Firebase password or API secret.</p></div></div><p id="message" role="status"></p></header><main><nav><button id="prev">❮</button><div id="month"></div><button id="next">❯</button><button id="today">Today</button></nav><details id="schedulePanel"><summary>Work schedules</summary><p>Choose the first day of a seven-day work stretch. Your seven days on and seven days off will repeat automatically.</p><label>First work day<input id="rotationStart" type="date"></label><button id="saveRotation">Save work rotation</button><button id="clearRotation">Clear rotation</button><p class="muted">Black dots = seven-on/seven-off rotation. Purple dots = manually chosen workdays. Both appear in the top-right corner.</p><div id="manualPlanner" class="hidden"><h3>My selected workdays</h3><p class="muted">Tap any dates in the four-week window, then save them together. Choose another start date to plan further ahead.</p><label>Start of selection window<input type="date" id="plannerStart"></label><div id="scheduleGrid" class="schedule-picker"></div><div class="schedule-actions"><button type="button" id="saveManual" class="primary">Save selected days</button></div></div></details>
 <details id="budgetPanel"><summary>💵 Bills &amp; Budget</summary>
-<p class="muted">Your bills and payment history are saved in this browser only. Do not clear this site's data.</p>
-<div class="budget-toolbar"><div class="budget-year-nav"><button id="billPrevYear" type="button" aria-label="Previous budget year">❮</button><strong id="billYear"></strong><button id="billNextYear" type="button" aria-label="Next budget year">❯</button></div><button id="openBillForm" type="button" class="primary">+ Add Bill</button></div>
+<p class="muted">Bills sync through Firebase once family access is configured. Keep your original browser data until transfer is confirmed.</p>
+<p id="billSyncStatus" class="muted" role="status">Checking bill sync…</p><button id="migrateBills" type="button" class="hidden">Transfer saved phone bills to family</button><div class="budget-toolbar"><div class="budget-year-nav"><button id="billPrevYear" type="button" aria-label="Previous budget year">❮</button><strong id="billYear"></strong><button id="billNextYear" type="button" aria-label="Next budget year">❯</button></div><button id="openBillForm" type="button" class="primary">+ Add Bill</button></div>
 <p class="muted">Swipe sideways to see all twelve months. Green circles mean paid; tap to change.</p>
 <div id="billList" class="budget-table-scroll"></div>
 <div class="budget-toolbar"><strong>Monthly Bills Summary</strong><select id="billSummaryMonth" class="budget-month-select" aria-label="Month for totals"></select></div>
@@ -70,12 +70,41 @@ $('form').onsubmit=async ev=>{ev.preventDefault();if(!user)return;const name=$('
 function subscribe(){unsubs.forEach(fn=>fn());unsubs=[];privateEvents=[];sharedEvents=[];render();if(!user)return;unsubs.push(onSnapshot(collection(db,'users',user.uid,'events'),snap=>{privateEvents=snap.docs.map(d=>({id:d.id,...d.data(),scope:'private'}));render()},err=>msg('Private calendar: '+err.message)));if(familyId)unsubs.push(onSnapshot(collection(db,'families',familyId,'events'),snap=>{sharedEvents=snap.docs.map(d=>({id:d.id,...d.data(),scope:'shared'}));render()},err=>msg('Shared calendar: '+err.message)));}
 
 // Budget storage format is intentionally unchanged to preserve previous paidMonths history.
-let billStore={bills:[],limit:null},billYear=new Date().getFullYear(),billSummaryMonth=new Date().getMonth(),editingBillId=null;
+let billStore={bills:[],limit:null},billUnsub=null,billReady=false,billYear=new Date().getFullYear(),billSummaryMonth=new Date().getMonth(),editingBillId=null;
 const billStorageKey=()=>"family-calendar-budget-v1:"+(user?user.uid:"guest");
 const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(Number(n)||0);
 const billMonths=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-function loadBills(){try{const raw=JSON.parse(localStorage.getItem(billStorageKey())||'null');billStore=raw&&Array.isArray(raw.bills)?raw:{bills:[],limit:null}}catch(e){billStore={bills:[],limit:null}}closeBillForm();renderBills()}
-function saveBills(){try{localStorage.setItem(billStorageKey(),JSON.stringify(billStore));renderBills()}catch(e){msg('Budget could not save on this device: '+e.message)}}
+function localBillBackup(){try{const x=JSON.parse(localStorage.getItem(billStorageKey())||'null');return x&&Array.isArray(x.bills)?x:{bills:[]}}catch(e){return {bills:[]}}}
+function loadBills(){
+ if(billUnsub){billUnsub();billUnsub=null}billReady=false;
+ billStore=localBillBackup();closeBillForm();renderBills();
+ const status=$('billSyncStatus'),transfer=$('migrateBills');transfer.classList.add('hidden');
+ if(!user){status.textContent='Sign in to sync family bills. Local bills shown are not synced.';return}
+ if(!familyId){status.textContent='Join or create a family group to sync bills. Local bills shown are not synced.';return}
+ const currentFamily=familyId;status.textContent='Connecting to Firebase…';
+ billUnsub=onSnapshot(collection(db,'families',currentFamily,'bills'),snap=>{
+   if(familyId!==currentFamily)return;
+   billReady=true;billStore={bills:snap.docs.map(d=>({id:d.id,...d.data()}))};
+   status.textContent='Family bills synced online.';
+   const ids=new Set(billStore.bills.map(b=>String(b.id)));
+   transfer.classList.toggle('hidden',!localBillBackup().bills.some(b=>!ids.has(String(b.id))));
+   renderBills();
+ },err=>{billReady=false;status.textContent='Sync unavailable: '+err.message+' Check Firebase security rules.';transfer.classList.add('hidden')});
+}
+async function saveBillRemote(bill){
+ if(!billReady||!user||!familyId){msg('Family bills are not connected; changes were not saved.');return false}
+ try{await setDoc(doc(db,'families',familyId,'bills',String(bill.id)),{name:bill.name,amount:Number(bill.amount),due:Number(bill.due),paidMonths:bill.paidMonths||[]});return true}
+ catch(e){msg('Bill sync failed: '+e.message);return false}
+}
+$('migrateBills').onclick=async()=>{
+ if(!billReady)return;
+ const ids=new Set(billStore.bills.map(b=>String(b.id)));
+ const pending=localBillBackup().bills.filter(b=>!ids.has(String(b.id)));
+ if(!pending.length||!confirm('Transfer '+pending.length+' saved phone bill(s) to the family? Check for duplicates first. Phone data will remain.'))return;
+ let count=0;
+ for(const b of pending){if(await saveBillRemote({id:String(b.id||crypto.randomUUID()),name:String(b.name||'Bill'),amount:Number(b.amount)||0,due:Number(b.due)||1,paidMonths:Array.isArray(b.paidMonths)?b.paidMonths:[]}))count++}
+ msg(count+' bill(s) transferred; phone backup kept.');
+};
 function closeBillForm(){editingBillId=null;$('billOverlay').classList.add('hidden');$('billName').value='';$('billAmount').value='';$('billDue').value='1'}
 function openBillForm(bill){editingBillId=bill?bill.id:null;$('billFormTitle').textContent=bill?'Edit Bill':'Add Bill';$('addBill').textContent=bill?'Save Changes':'Save Bill';$('deleteBill').classList.toggle('hidden',!bill);$('billName').value=bill?bill.name:'';$('billAmount').value=bill?bill.amount:'';$('billDue').value=bill?bill.due:1;$('billOverlay').classList.remove('hidden');$('billName').focus()}
 function renderBills(){
@@ -106,7 +135,7 @@ function renderBills(){
      const circle=element('button',isPaid?'✓':'','paid-circle'+(isPaid?' is-paid':''));
      circle.type='button';circle.setAttribute('aria-pressed',String(isPaid));
      circle.setAttribute('aria-label',bill.name+' '+billMonths[m]+' '+billYear+' '+(isPaid?'paid':'unpaid'));
-     circle.onclick=()=>{bill.paidMonths=Array.isArray(bill.paidMonths)?bill.paidMonths:[];bill.paidMonths=isPaid?bill.paidMonths.filter(x=>x!==monthKey):[...bill.paidMonths,monthKey];saveBills()};
+     circle.onclick=async()=>{await saveBillRemote({...bill,paidMonths:isPaid?(bill.paidMonths||[]).filter(x=>x!==monthKey):[...(bill.paidMonths||[]),monthKey]})};
      td.append(circle);row.append(td);
    }
    row.append(element('td',money(bill.amount),'bill-amount'));
@@ -125,18 +154,21 @@ $('openBillForm').onclick=()=>openBillForm(null);
 $('closeBillForm').onclick=closeBillForm;
 $('cancelBillEdit').onclick=closeBillForm;
 $('billOverlay').onclick=e=>{if(e.target===$('billOverlay'))closeBillForm()};
-$('addBill').onclick=()=>{
+$('addBill').onclick=async()=>{
  const name=$('billName').value.trim(),amount=Number($('billAmount').value),due=Number($('billDue').value);
  if(!name||$('billAmount').value===''||!Number.isFinite(amount)||amount<0||!Number.isInteger(due)||due<1||due>31){msg('Enter a bill name, valid amount and due day (1–31).');return}
- const wasEditing=editingBillId!==null;
- if(wasEditing){const bill=billStore.bills.find(b=>b.id===editingBillId);if(!bill){msg('Bill no longer exists.');return}Object.assign(bill,{name,amount,due})}
- else billStore.bills.push({id:(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random()),name,amount,due,paidMonths:[]});
- closeBillForm();saveBills();msg(wasEditing?'Bill updated.':'Bill added.');
+ const original=editingBillId!==null?billStore.bills.find(b=>b.id===editingBillId):null;
+ if(editingBillId!==null&&!original){msg('Bill no longer exists.');return}
+ const bill={id:original?original.id:crypto.randomUUID(),name,amount,due,paidMonths:original?(original.paidMonths||[]):[]};
+ if(await saveBillRemote(bill)){closeBillForm();msg(original?'Bill updated.':'Bill added.')}
+
 };
-$('deleteBill').onclick=()=>{
+$('deleteBill').onclick=async()=>{
  const bill=billStore.bills.find(b=>b.id===editingBillId);
- if(!bill||!confirm('Delete '+bill.name+' and its payment history?'))return;
- billStore.bills=billStore.bills.filter(b=>b.id!==bill.id);closeBillForm();saveBills();msg('Bill deleted.');
+ if(!bill||!confirm('Delete '+bill.name+' and payment history for everyone?'))return;
+ if(!billReady||!familyId){msg('Family bills are not connected.');return}
+ try{await deleteDoc(doc(db,'families',familyId,'bills',String(bill.id)));closeBillForm();msg('Bill deleted.')}catch(e){msg('Could not delete bill: '+e.message)}
+
 };
 // Work schedules remain stored in Firebase.
 function scheduleRef(uid){return doc(db,'families',familyId,'workSchedules',uid)}
@@ -150,9 +182,9 @@ $('saveManual').onclick=async()=>{if(!user||!familyId||ownerUid===user.uid)retur
 $('saveRotation').onclick=async()=>{if(!user||!familyId||ownerUid!==user.uid){msg('Sign in to your family group first.');return}const date=$('rotationStart').value;if(!date){msg('Choose the first day of a work stretch.');return}try{await setDoc(scheduleRef(user.uid),{type:'rotation',startDate:date,days:[]});rotationStart=date;render();msg('Work rotation saved.')}catch(err){msg('Could not save work rotation: '+err.message)}};
 $('clearRotation').onclick=async()=>{if(!user||!familyId||ownerUid!==user.uid)return;try{await deleteDoc(scheduleRef(user.uid));await deleteDoc(doc(db,'users',user.uid,'profile','workRotation'));rotationStart=null;$('rotationStart').value='';render();msg('Work rotation cleared.')}catch(err){msg('Could not clear rotation: '+err.message)}};
 
-async function loadFamily(){familyId=null;if(!user)return;try{const p=await getDoc(doc(db,'users',user.uid,'profile','settings'));if(p.exists())familyId=p.data().familyId||null;if(familyId){const m=await getDoc(doc(db,'families',familyId,'members',user.uid));if(!m.exists())familyId=null}}catch(err){msg('Family setup: '+err.message)}$('familyControls').classList.toggle('hidden',!user);$('familyLabel').textContent=familyId?'Family group ID: '+familyId:'No family group yet';$('createFamily').classList.toggle('hidden',!!familyId);$('familyNameLabel').classList.toggle('hidden',!!familyId);subscribe();await loadRotation();}
+async function loadFamily(){familyId=null;if(!user)return;try{const p=await getDoc(doc(db,'users',user.uid,'profile','settings'));if(p.exists())familyId=p.data().familyId||null;if(familyId){const m=await getDoc(doc(db,'families',familyId,'members',user.uid));if(!m.exists())familyId=null}}catch(err){msg('Family setup: '+err.message)}$('familyControls').classList.toggle('hidden',!user);$('familyLabel').textContent=familyId?'Family group ID: '+familyId:'No family group yet';$('createFamily').classList.toggle('hidden',!!familyId);$('familyNameLabel').classList.toggle('hidden',!!familyId);subscribe();await loadRotation();loadBills();}
 $('createFamily').onclick=async()=>{if(!user||familyId)return;const name=$('familyName').value.trim()||'Our family';try{const ref=doc(collection(db,'families'));await setDoc(ref,{ownerUid:user.uid,name,createdAt:serverTimestamp()});await setDoc(doc(db,'families',ref.id,'members',user.uid),{joinedAt:serverTimestamp()});await setDoc(doc(db,'users',user.uid,'profile','settings'),{familyId:ref.id});await loadFamily();msg('Family group created. Other members must be added securely by the Firebase administrator before they can sync.')}catch(err){msg('Could not create family: '+err.message)}};
 $('login').onclick=async()=>{try{if(user)await signOut(auth);else await signInWithPopup(auth,provider)}catch(err){msg('Sign-in error: '+err.message)}};
-onAuthStateChanged(auth,async u=>{if(scheduleUnsub){scheduleUnsub();scheduleUnsub=null}unsubs.forEach(fn=>fn());unsubs=[];user=u;$('identity').textContent=u?'Signed in as '+(u.displayName||u.email):'Not signed in';$('login').textContent=u?'Sign out':'Sign in with Google';msg('');await loadFamily();loadBills()});
+onAuthStateChanged(auth,async u=>{if(scheduleUnsub){scheduleUnsub();scheduleUnsub=null}unsubs.forEach(fn=>fn());unsubs=[];user=u;$('identity').textContent=u?'Signed in as '+(u.displayName||u.email):'Not signed in';$('login').textContent=u?'Sign out':'Sign in with Google';msg('');await loadFamily()});
 $('prev').onclick=()=>{const d=new Date(year,month-1,1);year=d.getFullYear();month=d.getMonth();render();renderBills()};$('next').onclick=()=>{const d=new Date(year,month+1,1);year=d.getFullYear();month=d.getMonth();render();renderBills()};$('today').onclick=()=>{const d=new Date();year=d.getFullYear();month=d.getMonth();render();renderBills()};$('close').onclick=()=>$('overlay').classList.add('hidden');$('overlay').onclick=e=>{if(e.target===$('overlay'))$('overlay').classList.add('hidden')};$('add').onclick=()=>showForm();$('cancel').onclick=()=>openDay(selected);$('newEvent').onclick=()=>{const d=new Date();openDay(new Date(year,month,year===d.getFullYear()&&month===d.getMonth()?d.getDate():1));showForm()};render();loadBills();
 </script><script>if("serviceWorker" in navigator){window.addEventListener("load",()=>navigator.serviceWorker.register("./service-worker.js").catch(err=>console.warn("Offline setup unavailable:",err)));}</script><script>(function(){const header=document.querySelector('header'),menu=document.getElementById('menuToggle'),schedules=document.getElementById('schedulePanel'),budget=document.getElementById('budgetPanel');if(!header||!menu||!schedules||!budget)return;const bar=document.createElement('div');bar.id='familyTopBar';header.insertBefore(bar,header.firstChild);bar.append(menu,schedules,budget)})();</script></body></html>
