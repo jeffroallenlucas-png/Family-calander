@@ -43,4 +43,63 @@ $('createFamily').onclick=async()=>{if(!user||familyId)return;const name=$('fami
 $('login').onclick=async()=>{try{if(user)await signOut(auth);else await signInWithPopup(auth,provider)}catch(err){msg('Sign-in error: '+err.message)}};
 onAuthStateChanged(auth,async u=>{unsubs.forEach(fn=>fn());unsubs=[];user=u;$('identity').textContent=u?'Signed in as '+(u.displayName||u.email):'Not signed in';$('login').textContent=u?'Sign out':'Sign in with Google';msg('');await loadFamily();await loadRotation();loadBills()});
 $('prev').onclick=()=>{const d=new Date(year,month-1,1);year=d.getFullYear();month=d.getMonth();render();renderBills()};$('next').onclick=()=>{const d=new Date(year,month+1,1);year=d.getFullYear();month=d.getMonth();render();renderBills()};$('today').onclick=()=>{const d=new Date();year=d.getFullYear();month=d.getMonth();render();renderBills()};$('close').onclick=()=>$('overlay').classList.add('hidden');$('overlay').onclick=e=>{if(e.target===$('overlay'))$('overlay').classList.add('hidden')};$('add').onclick=()=>showForm();$('cancel').onclick=()=>openDay(selected);$('newEvent').onclick=()=>{const d=new Date();openDay(new Date(year,month,year===d.getFullYear()&&month===d.getMonth()?d.getDate():1));showForm()};render();loadBills();
-</script><script>if("serviceWorker" in navigator){window.addEventListener("load",()=>navigator.serviceWorker.register("./service-worker.js").catch(err=>console.warn("Offline setup unavailable:",err)));}</script></body></html>
+</script><script>if("serviceWorker" in navigator){window.addEventListener("load",()=>navigator.serviceWorker.register("./service-worker.js").catch(err=>console.warn("Offline setup unavailable:",err)));}</script>
+<style>
+  #familyTopBar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: center;
+    gap: 5px;
+  }
+
+  #familyTopBar > * {
+    min-width: 0;
+  }
+
+  #familyTopBar #menuToggle,
+  #familyTopBar details > summary {
+    font-size: clamp(10px, 2.7vw, 15px);
+    font-weight: bold;
+    text-align: center;
+    padding: 10px 3px;
+    cursor: pointer;
+  }
+
+  #familyTopBar #menuToggle {
+    width: 100%;
+    justify-content: center;
+  }
+
+  #familyTopBar details {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  #familyTopBar details > :not(summary) {
+    display: none;
+  }
+
+  #familyTopBar details[open] > :not(summary) {
+    display: block;
+  }
+</style>
+
+<script>
+(function () {
+  const header = document.querySelector("header");
+  const menu = document.getElementById("menuToggle");
+  const schedules = document.getElementById("schedulePanel");
+  const budget = document.getElementById("budgetPanel");
+
+  if (!header || !menu || !schedules || !budget) return;
+
+  const bar = document.createElement("div");
+  bar.id = "familyTopBar";
+
+  header.insertBefore(bar, header.firstChild);
+  bar.append(menu, schedules, budget);
+})();
+</script>
+</body></html>
