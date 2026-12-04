@@ -691,5 +691,20 @@ onAuthStateChanged(auth,async user=>{
  }catch(e){if(generation===authGeneration)message("Budget setup error: "+e.message)}
 });
 </script>
+
+<script>
+const topBar = document.createElement("div");
+topBar.style.cssText =
+  "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap";
+
+const calendarTitle = document.getElementById("menuToggle");
+const budgetTabs = document.getElementById("appTabs");
+
+budgetTabs.style.cssText =
+  "display:flex;gap:6px;margin:0;padding:0;max-width:none";
+
+topBar.append(calendarTitle, budgetTabs);
+document.querySelector("header").prepend(topBar);
+</script>
 </body>
 </html>
