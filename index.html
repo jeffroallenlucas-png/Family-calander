@@ -50,10 +50,10 @@
 <script type="module">
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js';
 import {getAuth,GoogleAuthProvider,signInWithPopup,signOut,onAuthStateChanged} from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js';
-import {getFirestore,doc,collection,addDoc,setDoc,getDoc,query,where,getDocs,onSnapshot,serverTimestamp,updateDoc,deleteDoc} from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js';
+import {initializeFirestore,persistentLocalCache,persistentMultipleTabManager,doc,collection,addDoc,setDoc,getDoc,query,where,getDocs,onSnapshot,serverTimestamp,updateDoc,deleteDoc} from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js';
 const menuToggle=document.getElementById('menuToggle'),accountMenu=document.getElementById('accountMenu');menuToggle.addEventListener('click',()=>{const opening=accountMenu.classList.contains('hidden');accountMenu.classList.toggle('hidden',!opening);menuToggle.setAttribute('aria-expanded',String(opening));});
 const firebaseConfig={apiKey:'AIzaSyDrDxq3AdsMhAc-OEG-0UnNPnBAMrrGofg',authDomain:'family-calendar-7fd0e.firebaseapp.com',projectId:'family-calendar-7fd0e',storageBucket:'family-calendar-7fd0e.firebasestorage.app',messagingSenderId:'628784102627',appId:'1:628784102627:web:62699d6e6ea1ba606b19d6'};
-const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app),provider=new GoogleAuthProvider(),$=id=>document.getElementById(id);
+const app=initializeApp(firebaseConfig),auth=getAuth(app),db=initializeFirestore(app,{localCache:persistentLocalCache({tabManager:persistentMultipleTabManager()})}),provider=new GoogleAuthProvider(),$=id=>document.getElementById(id);
 let rotationStart=null,legacyRotationStart=null,ownerUid=null,schedules={},selectedDays=new Set(),scheduleUnsub=null;let user=null,familyId=null,privateEvents=[],sharedEvents=[],unsubs=[],year=new Date().getFullYear(),month=new Date().getMonth(),selected=new Date(),editing=null;
 const key=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'),parse=s=>new Date(s+'T00:00:00'),events=()=>[...privateEvents,...sharedEvents];
 function isWorkDay(d){if(!rotationStart)return false;const a=parse(rotationStart);const days=Math.round((Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())-Date.UTC(a.getFullYear(),a.getMonth(),a.getDate()))/86400000);return ((days%14)+14)%14<7}
@@ -63,15 +63,20 @@ function holidays(d){const y=d.getFullYear(),m=d.getMonth(),a=d.getDate(),h=[],f
 function matches(e,d){const s=parse(e.date),days=Math.round((Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())-Date.UTC(s.getFullYear(),s.getMonth(),s.getDate()))/86400000);if(days<0)return false;switch(e.repeat){case 'daily':return true;case 'weekly':return days%7===0;case 'biweekly':return days%14===0;case 'monthly':return d.getDate()===s.getDate();case 'yearly':return d.getMonth()===s.getMonth()&&d.getDate()===s.getDate();default:return key(d)===e.date}}
 function element(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;}
 function render(){$('month').textContent=new Date(year,month,1).toLocaleDateString('en-US',{month:'long',year:'numeric'});const cal=$('calendar');cal.replaceChildren();['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].forEach(w=>cal.append(element('div',w,'weekday')));const first=new Date(year,month,1).getDay(),count=new Date(year,month+1,0).getDate();for(let i=0;i<Math.ceil((first+count)/7)*7;i++){const n=i-first+1,cell=element('div',undefined,'day');if(n>0&&n<=count){const d=new Date(year,month,n);if(key(d)===key(new Date()))cell.classList.add('today');cell.append(element('span',n,'number'));holidays(d).forEach(h=>cell.append(element('div',h,'event holiday')));const list=events().filter(e=>matches(e,d));const black=isWorkDay(d)||list.some(e=>e.scheduleType==='work');const purple=Object.entries(schedules).some(([uid,sc])=>uid!==ownerUid&&sc.type==='manual'&&(sc.days||[]).includes(key(d)))||list.some(e=>e.scheduleType==='wife');if(black||purple){const dots=element('div',undefined,'corner-dots');if(black)dots.append(element('span',undefined,'schedule-dot black-dot'));if(purple)dots.append(element('span',undefined,'schedule-dot purple-dot'));cell.append(dots)}const regular=list.filter(e=>!['wife','work'].includes(e.scheduleType));regular.slice(0,3).forEach(e=>cell.append(element('div',e.name,'event '+e.scope)));if(regular.length>3)cell.append(element('div','+'+(regular.length-3)+' more','event'));cell.onclick=()=>openDay(d);}cal.append(cell);}}
-function openDay(d){selected=d;editing=null;$('overlay').classList.remove('hidden');$('form').classList.add('hidden');$('add').classList.remove('hidden');$('dateTitle').textContent=d.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'});const list=$('eventList');list.replaceChildren();holidays(d).forEach(h=>list.append(element('div',h,'entry holiday')));if(isWorkDay(d))list.append(element('div','My work — 7-on / 7-off','entry'));if(Object.entries(schedules).some(([uid,sc])=>uid!==ownerUid&&sc.type==='manual'&&(sc.days||[]).includes(key(d))))list.append(element('div',"Wife's workday",'entry'));const items=events().filter(e=>matches(e,d));if(!items.length&&!holidays(d).length)list.append(element('p','No events scheduled.'));items.forEach(e=>{const row=element('div',undefined,'entry');row.append(element('strong',e.name));row.append(element('div',(e.time||'All day')+' • '+e.scope+' • '+(e.repeat==='none'?'One time':e.repeat)));const buttons=element('div',undefined,'actions'),edit=element('button','Edit'),del=element('button','Delete','danger');edit.onclick=()=>showForm(e);del.onclick=async()=>{if(!confirm(e.repeat==='none'?'Delete this event?':'Delete the entire repeating series?'))return;try{await deleteDoc(eventRef(e));openDay(selected)}catch(err){msg(err.message)}};buttons.append(edit,del);row.append(buttons);list.append(row)});}
+function openDay(d){selected=d;editing=null;$('overlay').classList.remove('hidden');$('form').classList.add('hidden');$('add').classList.remove('hidden');$('dateTitle').textContent=d.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'});const list=$('eventList');list.replaceChildren();holidays(d).forEach(h=>list.append(element('div',h,'entry holiday')));if(isWorkDay(d))list.append(element('div','My work — 7-on / 7-off','entry'));if(Object.entries(schedules).some(([uid,sc])=>uid!==ownerUid&&sc.type==='manual'&&(sc.days||[]).includes(key(d))))list.append(element('div',"Wife's workday",'entry'));const items=events().filter(e=>matches(e,d));if(!items.length&&!holidays(d).length)list.append(element('p','No events scheduled.'));items.forEach(e=>{const row=element('div',undefined,'entry');row.append(element('strong',e.name));row.append(element('div',(e.time||'All day')+' • '+e.scope+' • '+(e.repeat==='none'?'One time':e.repeat)));const buttons=element('div',undefined,'actions'),edit=element('button','Edit'),del=element('button','Delete','danger');edit.onclick=()=>showForm(e);del.onclick=async()=>{if(!confirm(e.repeat==='none'?'Delete this event?':'Delete the entire repeating series?'))return;try{deleteDoc(eventRef(e)).catch(err=>msg('Delete sync failed: '+err.message));openDay(selected)}catch(err){msg(err.message)}};buttons.append(edit,del);row.append(buttons);list.append(row)});}
 function showForm(e){if(!user){msg('Please sign in before adding an event.');return}editing=e||null;$('form').classList.remove('hidden');$('add').classList.add('hidden');$('formTitle').textContent=e?'Edit Event':'New Event';$('eventName').value=e?e.name:'';$('eventTime').value=e?e.time:'';$('scope').value=e?e.scope:(familyId?'shared':'private');$('scheduleType').value='normal';$('scheduleType').disabled=true;$('repeat').value=e?e.repeat:'none';$('reminder').value=e?e.reminder:'none';$('scope').disabled=!!e;}
 function eventRef(e){return e.scope==='private'?doc(db,'users',user.uid,'events',e.id):doc(db,'families',familyId,'events',e.id)}
-$('form').onsubmit=async ev=>{ev.preventDefault();if(!user)return;const name=$('eventName').value.trim(),scope=$('scope').value;if(!name)return;if(scope==='shared'&&!familyId){msg('Create or join a family group before saving shared events.');return}const data={name,date:editing?editing.date:key(selected),time:$('eventTime').value,repeat:$('repeat').value,reminder:$('reminder').value};try{if(editing)await updateDoc(eventRef(editing),data);else if(scope==='private')await addDoc(collection(db,'users',user.uid,'events'),data);else await addDoc(collection(db,'families',familyId,'events'),{...data,createdBy:user.uid});$('form').classList.add('hidden');openDay(selected);msg('')}catch(err){msg('Could not save: '+err.message)}};
+$('form').onsubmit=async ev=>{ev.preventDefault();if(!user)return;const name=$('eventName').value.trim(),scope=$('scope').value;if(!name)return;if(scope==='shared'&&!familyId){msg('Create or join a family group before saving shared events.');return}const data={name,date:editing?editing.date:key(selected),time:$('eventTime').value,repeat:$('repeat').value,reminder:$('reminder').value};try{let write;if(editing)write=updateDoc(eventRef(editing),data);else if(scope==='private')write=addDoc(collection(db,'users',user.uid,'events'),data);else write=addDoc(collection(db,'families',familyId,'events'),{...data,createdBy:user.uid});write.catch(err=>msg('Event sync failed: '+err.message));$('form').classList.add('hidden');openDay(selected);msg('')}catch(err){msg('Could not save: '+err.message)}};
 function subscribe(){unsubs.forEach(fn=>fn());unsubs=[];privateEvents=[];sharedEvents=[];render();if(!user)return;unsubs.push(onSnapshot(collection(db,'users',user.uid,'events'),snap=>{privateEvents=snap.docs.map(d=>({id:d.id,...d.data(),scope:'private'}));render()},err=>msg('Private calendar: '+err.message)));if(familyId)unsubs.push(onSnapshot(collection(db,'families',familyId,'events'),snap=>{sharedEvents=snap.docs.map(d=>({id:d.id,...d.data(),scope:'shared'}));render()},err=>msg('Shared calendar: '+err.message)));}
 
 // Budget storage format is intentionally unchanged to preserve previous paidMonths history.
 let billStore={bills:[],limit:null},billUnsub=null,billReady=false,billYear=new Date().getFullYear(),billSummaryMonth=new Date().getMonth(),editingBillId=null;
 const billStorageKey=()=>"family-calendar-budget-v1:"+(user?user.uid:"guest");
+const familyStorageKey=()=>"family-calendar-verified-family-v1:"+(user?user.uid:"guest");
+function savedFamily(){try{return localStorage.getItem(familyStorageKey())||null}catch(e){return null}}
+function rememberFamily(id){try{if(id)localStorage.setItem(familyStorageKey(),id);else localStorage.removeItem(familyStorageKey())}catch(e){}}
+function rememberBills(bills){try{localStorage.setItem(billStorageKey(),JSON.stringify({bills}))}catch(e){console.warn('Phone backup failed',e)}}
+function offlineError(err){return !navigator.onLine||err?.code==='unavailable'||/client is offline|network|offline/i.test(err?.message||'')}
 const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(Number(n)||0);
 const billMonths=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 function localBillBackup(){try{const x=JSON.parse(localStorage.getItem(billStorageKey())||'null');return x&&Array.isArray(x.bills)?x:{bills:[]}}catch(e){return {bills:[]}}}
@@ -82,19 +87,29 @@ function loadBills(){
  if(!user){status.textContent='Sign in to sync family bills. Local bills shown are not synced.';return}
  if(!familyId){status.textContent='Join or create a family group to sync bills. Local bills shown are not synced.';return}
  const currentFamily=familyId;status.textContent='Connecting to Firebase…';
- billUnsub=onSnapshot(collection(db,'families',currentFamily,'bills'),snap=>{
+ billUnsub=onSnapshot(collection(db,'families',currentFamily,'bills'),{includeMetadataChanges:true},snap=>{
    if(familyId!==currentFamily)return;
-   billReady=true;billStore={bills:snap.docs.map(d=>({id:d.id,...d.data()}))};
-   status.textContent='Family bills synced online.';
-   const ids=new Set(billStore.bills.map(b=>String(b.id)));
-   transfer.classList.toggle('hidden',!localBillBackup().bills.some(b=>!ids.has(String(b.id))));
-   renderBills();
+       billReady=true;
+    const incoming=snap.docs.map(d=>({id:d.id,...d.data()}));
+    if(snap.metadata.fromCache&&incoming.length===0&&localBillBackup().bills.length){
+      billStore=localBillBackup();
+      status.textContent='Showing last saved bills on this phone; waiting to reconnect…';
+      transfer.classList.add('hidden');renderBills();return;
+    }
+    billStore={bills:incoming};
+    if(!snap.metadata.fromCache||snap.metadata.hasPendingWrites)rememberBills(incoming);
+    status.textContent=snap.metadata.hasPendingWrites?'Changes saved on this phone; waiting to sync…':snap.metadata.fromCache?'Showing saved phone data; offline or reconnecting…':'Family bills synced online.';
+    transfer.classList.add('hidden');
+    renderBills();
  },err=>{billReady=false;status.textContent='Sync unavailable: '+err.message+' Check Firebase security rules.';transfer.classList.add('hidden')});
 }
-async function saveBillRemote(bill){
+function saveBillRemote(bill){
  if(!billReady||!user||!familyId){msg('Family bills are not connected; changes were not saved.');return false}
- try{await setDoc(doc(db,'families',familyId,'bills',String(bill.id)),{name:bill.name,amount:Number(bill.amount),due:Number(bill.due),paidMonths:bill.paidMonths||[]});return true}
- catch(e){msg('Bill sync failed: '+e.message);return false}
+ try{
+   const write=setDoc(doc(db,'families',familyId,'bills',String(bill.id)),{name:bill.name,amount:Number(bill.amount),due:Number(bill.due),paidMonths:bill.paidMonths||[]});
+   write.catch(e=>msg('Bill sync failed: '+e.message));
+   return true; // Firestore stores the local write immediately; the server acknowledgment can arrive later.
+ }catch(e){msg('Bill save failed: '+e.message);return false}
 }
 $('migrateBills').onclick=async()=>{
  if(!billReady)return;
@@ -167,7 +182,7 @@ $('deleteBill').onclick=async()=>{
  const bill=billStore.bills.find(b=>b.id===editingBillId);
  if(!bill||!confirm('Delete '+bill.name+' and payment history for everyone?'))return;
  if(!billReady||!familyId){msg('Family bills are not connected.');return}
- try{await deleteDoc(doc(db,'families',familyId,'bills',String(bill.id)));closeBillForm();msg('Bill deleted.')}catch(e){msg('Could not delete bill: '+e.message)}
+ try{deleteDoc(doc(db,'families',familyId,'bills',String(bill.id))).catch(e=>msg('Could not delete bill: '+e.message));closeBillForm();msg('Deletion saved on this phone; syncs when online.')}catch(e){msg('Could not delete bill: '+e.message)}
 
 };
 // Work schedules remain stored in Firebase.
@@ -182,7 +197,28 @@ $('saveManual').onclick=async()=>{if(!user||!familyId||ownerUid===user.uid)retur
 $('saveRotation').onclick=async()=>{if(!user||!familyId||ownerUid!==user.uid){msg('Sign in to your family group first.');return}const date=$('rotationStart').value;if(!date){msg('Choose the first day of a work stretch.');return}try{await setDoc(scheduleRef(user.uid),{type:'rotation',startDate:date,days:[]});rotationStart=date;render();msg('Work rotation saved.')}catch(err){msg('Could not save work rotation: '+err.message)}};
 $('clearRotation').onclick=async()=>{if(!user||!familyId||ownerUid!==user.uid)return;try{await deleteDoc(scheduleRef(user.uid));await deleteDoc(doc(db,'users',user.uid,'profile','workRotation'));rotationStart=null;$('rotationStart').value='';render();msg('Work rotation cleared.')}catch(err){msg('Could not clear rotation: '+err.message)}};
 
-async function loadFamily(){familyId=null;if(!user)return;try{const p=await getDoc(doc(db,'users',user.uid,'profile','settings'));if(p.exists())familyId=p.data().familyId||null;if(familyId){const m=await getDoc(doc(db,'families',familyId,'members',user.uid));if(!m.exists())familyId=null}}catch(err){msg('Family setup: '+err.message)}$('familyControls').classList.toggle('hidden',!user);$('familyLabel').textContent=familyId?'Family group ID: '+familyId:'No family group yet';$('createFamily').classList.toggle('hidden',!!familyId);$('familyNameLabel').classList.toggle('hidden',!!familyId);subscribe();await loadRotation();loadBills();}
+async function loadFamily(){
+ familyId=null;
+ if(!user){subscribe();loadBills();return}
+ const previous=savedFamily();familyId=previous;
+ try{
+  const p=await getDoc(doc(db,'users',user.uid,'profile','settings'));
+  const remoteId=p.exists()?p.data().familyId||null:null;
+  if(remoteId){
+   const m=await getDoc(doc(db,'families',remoteId,'members',user.uid));
+   if(m.exists()){familyId=remoteId;rememberFamily(remoteId)}
+   else{familyId=null;rememberFamily(null)}
+  }else{familyId=null;rememberFamily(null)}
+ }catch(err){
+  if(offlineError(err)){familyId=previous;msg(previous?'Offline: using your last verified family group.':'Offline: reconnect once to save your family setup on this phone.')}
+  else{familyId=null;msg('Family setup: '+err.message)}
+ }
+ $('familyControls').classList.toggle('hidden',!user);
+ $('familyLabel').textContent=familyId?'Family group ID: '+familyId:'No family group yet';
+ $('createFamily').classList.toggle('hidden',!!familyId);
+ $('familyNameLabel').classList.toggle('hidden',!!familyId);
+ subscribe();loadBills();await loadRotation();
+}
 $('createFamily').onclick=async()=>{if(!user||familyId)return;const name=$('familyName').value.trim()||'Our family';try{const ref=doc(collection(db,'families'));await setDoc(ref,{ownerUid:user.uid,name,createdAt:serverTimestamp()});await setDoc(doc(db,'families',ref.id,'members',user.uid),{joinedAt:serverTimestamp()});await setDoc(doc(db,'users',user.uid,'profile','settings'),{familyId:ref.id});await loadFamily();msg('Family group created. Other members must be added securely by the Firebase administrator before they can sync.')}catch(err){msg('Could not create family: '+err.message)}};
 $('login').onclick=async()=>{try{if(user)await signOut(auth);else await signInWithPopup(auth,provider)}catch(err){msg('Sign-in error: '+err.message)}};
 onAuthStateChanged(auth,async u=>{if(scheduleUnsub){scheduleUnsub();scheduleUnsub=null}unsubs.forEach(fn=>fn());unsubs=[];user=u;$('identity').textContent=u?'Signed in as '+(u.displayName||u.email):'Not signed in';$('login').textContent=u?'Sign out':'Sign in with Google';msg('');await loadFamily()});
