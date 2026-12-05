@@ -1,0 +1,54 @@
+
+name: Family Calendar Daily Reminders
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 10,11 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  send-reminders:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check Eastern time
+        id: time
+        run: |
+          HOUR=$(TZ=America/New_York date +%H)
+          if [ "$HOUR" = "06" ]; then
+            echo "send=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "send=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download calendar code
+        if: steps.time.outputs.send == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        if: steps.time.outputs.send == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Firebase Admin
+        if: steps.time.outputs.send == 'true'
+        run: npm install --no-save firebase-admin
+
+      - name: Send daily reminders
+        if: steps.time.outputs.send == 'true'
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ ! -f scripts/send-daily-reminders.mjs ]; then
+            echo "Notification sender has not been installed."
+            exit 1
+          fi
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "Firebase credentials have not been configured."
+            exit 1
+          fi
+          node scripts/send-daily-reminders.mjs
